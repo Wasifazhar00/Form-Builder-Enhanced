@@ -66,8 +66,29 @@ def _configure_tesseract() -> bool:
         if tessdata.is_dir():
             os.environ["TESSDATA_PREFIX"] = str(tessdata)
         return True
+    configured_dir = os.environ.get("TESSERACT_DIR", "").strip()
+    if configured_dir:
+        configured_root = Path(configured_dir)
+        configured_exe = configured_root / "tesseract.exe"
+        if configured_exe.is_file():
+            os.environ["PATH"] = str(configured_root) + os.pathsep + os.environ.get("PATH", "")
+            tessdata = configured_root / "tessdata"
+            if tessdata.is_dir():
+                os.environ["TESSDATA_PREFIX"] = str(tessdata)
+            return True
+
     installed = shutil.which("tesseract")
-    return bool(installed)
+    if installed:
+        return True
+    standard_windows_exe = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    if standard_windows_exe.is_file():
+        root = standard_windows_exe.parent
+        os.environ["PATH"] = str(root) + os.pathsep + os.environ.get("PATH", "")
+        tessdata = root / "tessdata"
+        if tessdata.is_dir():
+            os.environ["TESSDATA_PREFIX"] = str(tessdata)
+        return True
+    return False
 
 
 def _pdf_rect_to_top_left(rect: tuple[float, float, float, float], page_height: float) -> list[float]:

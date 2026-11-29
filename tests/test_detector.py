@@ -1,8 +1,10 @@
 from pathlib import Path
+import shutil
 
 import fitz
+import pytest
 
-from formbuilder.detector import detect_fields
+from formbuilder.detector import _configure_tesseract, detect_fields
 
 SAMPLE = Path(__file__).resolve().parents[1] / "samples" / "sample_application_form.pdf"
 
@@ -34,3 +36,27 @@ def test_detector_finds_common_banking_labels_in_a_simple_pdf(tmp_path: Path) ->
     keys = {field["data_key"] for field in fields}
     assert {"customer_name", "cnic", "mobile_number", "account_number"} <= keys
     assert all(field["rect"][2] > field["rect"][0] for field in fields)
+
+
+
+def test_scanned_page_uses_local_ocr_when_available(tmp_path: Path) -> None:
+    if not _configure_tesseract():
+        pytest.skip("Tesseract is not installed in this environment.")
+
+    source = fitz.open()
+    page = source.new_page(width=595, height=842)
+    page.insert_text((42, 110), "Applicant Name:", fontsize=22)
+    page.insert_text((42, 180), "CNIC No:", fontsize=22)
+    pixmap = page.get_pixmap(dpi=240, alpha=False)
+    scanned = fitz.open()
+    scanned_page = scanned.new_page(width=page.rect.width, height=page.rect.height)
+    scanned_page.insert_image(scanned_page.rect, stream=pixmap.tobytes("png"))
+    target = tmp_path / "scanned-bank-form.pdf"
+    scanned.save(target)
+    scanned.close()
+    source.close()
+
+    fields, messages = detect_fields(target)
+    keys = {field["data_key"] for field in fields}
+    assert {"customer_name", "cnic"} <= keys
+    assert any(field["detection_source"] == "Local Tesseract OCR" for field in fields)
