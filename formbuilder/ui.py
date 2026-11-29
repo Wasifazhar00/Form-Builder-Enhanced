@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -40,8 +41,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from formbuilder.data import load_master_data, record_from_row
+from formbuilder.data import (
+    create_starter_workbook,
+    demo_master_frame,
+    load_master_data,
+    record_from_row,
+)
 from formbuilder.detector import detect_fields
+from formbuilder.guide import show_guided_tour
 from formbuilder.pdf_engine import generate_filled_pdf
 from formbuilder.template import make_field, normalize_field, save_template, sha256_bytes
 
@@ -271,19 +278,34 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
         actions = [
-            ("Open Form", self.open_source),
-            ("Load Excel/CSV", self.load_master),
-            ("Auto-detect", self.auto_detect),
-            ("Add Text", lambda: self.add_field("text")),
-            ("Add Checkbox", lambda: self.add_field("checkbox")),
-            ("Add Signature", lambda: self.add_field("signature")),
-            ("Save Template", self.save_current_template),
-            ("Generate Selected Row", self.generate_one),
-            ("Batch ZIP", self.generate_batch_zip),
+            ("Try sample", self.try_sample_workflow),
+            ("Open my form", self.open_source),
+            ("Detect fields", self.auto_detect),
+            ("Save template", self.save_current_template),
+            ("Generate PDF", self.generate_one),
+            ("Guided tour", self.show_tour),
         ]
         for label, callback in actions:
             action = toolbar.addAction(label)
             action.triggered.connect(callback)
+
+        more_menu = self.menuBar().addMenu("More")
+        more_actions = [
+            ("Use demo customer data", self.use_demo_data),
+            ("Load my Excel / CSV", self.load_master),
+            ("Create starter Excel file", self.create_starter_excel),
+            ("Add text field", lambda: self.add_field("text")),
+            ("Add checkbox", lambda: self.add_field("checkbox")),
+            ("Add signature field", lambda: self.add_field("signature")),
+            ("Export all customers (ZIP)", self.generate_batch_zip),
+        ]
+        for label, callback in more_actions:
+            action = more_menu.addAction(label)
+            action.triggered.connect(callback)
+
+        help_menu = self.menuBar().addMenu("Help")
+        tour_action = help_menu.addAction("Take the guided tour")
+        tour_action.triggered.connect(self.show_tour)
 
         self.page_selector = QComboBox()
         self.page_selector.setMinimumWidth(100)
@@ -297,7 +319,22 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.row_selector)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.setCentralWidget(splitter)
+
+        central = QWidget()
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(5, 5, 5, 5)
+        self.quick_guide = QLabel(
+            "START HERE: Try sample (opens a demo form and demo customer data) → "
+            "Detect fields → review the blue boxes → Save template → Generate PDF. "
+            "You do not need your own Excel file to try the app."
+        )
+        self.quick_guide.setWordWrap(True)
+        self.quick_guide.setStyleSheet(
+            "background:#EAF2F8;color:#17324D;padding:10px;border:1px solid #B7CFE2;"
+        )
+        central_layout.addWidget(self.quick_guide)
+        central_layout.addWidget(splitter, 1)
+        self.setCentralWidget(central)
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
@@ -408,6 +445,86 @@ class MainWindow(QMainWindow):
     def _set_status(self, message: str) -> None:
         self.status_label.setText(message)
 
+    def _resource_path(self, relative_path: str) -> Path:
+        root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+        return root / relative_path
+
+    def show_tour(self) -> None:
+        show_guided_tour(self)
+
+    def try_sample_workflow(self) -> None:
+        """Load the included example form, ready-made template and synthetic customer data."""
+        try:
+            sample_pdf = self._resource_path("samples/sample_application_form.pdf")
+            sample_json = self._resource_path("samples/sample_template.json")
+            if not sample_pdf.is_file() or not sample_json.is_file():
+                raise FileNotFoundError(
+                    "The sample files are missing. Re-download the complete Windows build."
+                )
+            self._set_source(sample_pdf)
+            template = self._load_template_json(sample_json)
+            self.fields = template["fields"]
+            self.template_path = sample_json
+            self.templates = [sample_json]
+            self._refresh_template_list()
+            self._set_master_data(demo_master_frame(), None)
+            self.current_field_id = self.fields[0]["id"] if self.fields else None
+            self._refresh_fields()
+            self._show_current_page()
+            if self.current_field_id:
+                self._select_field_in_list(self.current_field_id)
+            self._set_status(
+                "Demo ready: sample form, saved field layout and fictional customer data are loaded. "
+                "Choose Generate PDF to see the result."
+            )
+            QMessageBox.information(
+                self,
+                "Sample is ready",
+                "A two-page sample bank form, a prepared template and fictional customer data are loaded.\n\n"
+                "Choose Generate PDF to create and preview a filled example. "
+                "No Excel file or real customer information is needed.",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Could not load sample", str(exc))
+
+    def use_demo_data(self) -> None:
+        self._set_master_data(demo_master_frame(), None)
+        self._set_status("Fictional demo customer data loaded. No Excel file is required.")
+
+    def create_starter_excel(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Create a starter customer Excel workbook",
+            str(Path.home() / "Bank_Form_Master_Data.xlsx"),
+            "Excel workbook (*.xlsx)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            create_starter_workbook(path)
+            QMessageBox.information(
+                self, "Starter workbook created",
+                f"Your Excel starter file is ready:\n{path}\n\n"
+                "Replace the fictional example rows with your own customer rows. "
+                "Keep the column headings unchanged unless you also update the field mappings.",
+            )
+            self._set_status(f"Starter Excel created: {Path(path).name}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Could not create Excel file", str(exc))
+
+    def _set_master_data(self, frame: pd.DataFrame, source_path: Path | None) -> None:
+        self.data = frame.reset_index(drop=True).copy()
+        self.data_path = source_path
+        self.row_selector.clear()
+        for index, row in self.data.iterrows():
+            first = str(row.iloc[0]) if len(row) else ""
+            self.row_selector.addItem(f"{index + 1}: {first[:45]}", int(index))
+        self.data_key_combo.clear()
+        self.data_key_combo.addItems([str(column) for column in self.data.columns])
+        if self.data_key_combo.isEditable():
+            self.data_key_combo.setCurrentText("")
+
     def _set_property_controls_enabled(self, enabled: bool) -> None:
         for widget in (
             self.label_edit, self.data_key_combo, self.type_combo, self.font_spin,
@@ -476,16 +593,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            self.data = load_master_data(path)
-            self.data_path = Path(path)
-            self.row_selector.clear()
-            for index, row in self.data.iterrows():
-                first = str(row.iloc[0]) if len(row) else ""
-                self.row_selector.addItem(f"{index + 1}: {first[:45]}", int(index))
-            self.data_key_combo.clear()
-            self.data_key_combo.addItems([str(column) for column in self.data.columns])
-            if self.data_key_combo.isEditable():
-                self.data_key_combo.setCurrentText("")
+            self._set_master_data(load_master_data(path), Path(path))
             self._set_status(
                 f"Loaded {len(self.data)} row(s), {len(self.data.columns)} column(s) from {Path(path).name}."
             )
@@ -529,6 +637,8 @@ class MainWindow(QMainWindow):
             return
         try:
             proposed, messages = detect_fields(self.source_path)
+            before_count = len(self.fields)
+
             def overlaps(left: list[float], right: list[float]) -> bool:
                 x0 = max(left[0], right[0])
                 y0 = max(left[1], right[1])
@@ -548,9 +658,19 @@ class MainWindow(QMainWindow):
                     for existing in self.fields
                 ):
                     self.fields.append(candidate)
+            added = len(self.fields) - before_count
+            if proposed and not self.current_field_id:
+                self.current_field_id = proposed[0]["id"]
             self._refresh_fields()
             self._show_current_page()
-            QMessageBox.information(self, "Detection review", "\n".join(messages))
+            if self.current_field_id:
+                self._select_field_in_list(self.current_field_id)
+            summary = (
+                f"Detection suggested {len(proposed)} field(s); added {added} new box(es).\n\n"
+                "Blue boxes are suggestions, not guaranteed placements. Click each box, "
+                "check the mapped column and drag/resize it if needed.\n\n"
+            )
+            QMessageBox.information(self, "Detection review", summary + "\n".join(messages))
         except Exception as exc:
             QMessageBox.critical(self, "Auto-detection failed", str(exc))
 

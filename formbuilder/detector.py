@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -11,15 +13,61 @@ import fitz
 from formbuilder.template import make_field, source_as_pdf_bytes
 
 LABEL_RULES: list[tuple[re.Pattern[str], str, str, tuple[float, float]]] = [
-    (re.compile(r"\b(account\s+title|account\s+holder|customer\s+name|full\s+name|name)\b", re.I), "customer_name", "text", (190, 20)),
-    (re.compile(r"\b(account\s+(number|no\.?|#)|a/c\s*(number|no\.?|#))\b", re.I), "account_number", "text", (150, 20)),
-    (re.compile(r"\b(cnic|national\s+id|identity\s+card|id\s+number)\b", re.I), "cnic", "text", (145, 20)),
-    (re.compile(r"\b(mobile\s+(number|no\.?|#)|phone\s+(number|no\.?|#)|contact\s+(number|no\.?|#)|mobile|telephone)\b", re.I), "mobile_number", "text", (145, 20)),
-    (re.compile(r"\b(email\s+address|email)\b", re.I), "email", "text", (180, 20)),
-    (re.compile(r"\b(date\s+of\s+birth|date\s+of\s+application|application\s+date|date|dob)\b", re.I), "date_of_application", "text", (105, 20)),
-    (re.compile(r"\b(initial\s+deposit|deposit\s+amount|amount|deposit)\b", re.I), "initial_deposit", "text", (140, 20)),
-    (re.compile(r"\b(signature|sign\s+here)\b", re.I), "signature", "signature", (180, 42)),
+    (
+        re.compile(
+            r"\b(account\s+title|account\s+holder|customer\s+name|full\s+name|"
+            r"applicant\s+name|depositor\s+name|name)\b",
+            re.I,
+        ),
+        "customer_name", "text", (190, 22),
+    ),
+    (
+        re.compile(r"\b(account\s+(number|no\.?|#)|a/c\s*(number|no\.?|#)|iban)\b", re.I),
+        "account_number", "text", (170, 22),
+    ),
+    (
+        re.compile(r"\b(cnic|national\s+id|identity\s+card|id\s+number)\b", re.I),
+        "cnic", "text", (150, 22),
+    ),
+    (
+        re.compile(
+            r"\b(mobile\s+(number|no\.?|#)|phone\s+(number|no\.?|#)|"
+            r"contact\s+(number|no\.?|#)|mobile|telephone)\b",
+            re.I,
+        ),
+        "mobile_number", "text", (150, 22),
+    ),
+    (re.compile(r"\b(email\s+address|email)\b", re.I), "email_address", "text", (190, 22)),
+    (
+        re.compile(r"\b(date\s+of\s+birth|date\s+of\s+application|application\s+date|date|dob)\b", re.I),
+        "date_of_application", "text", (120, 22),
+    ),
+    (
+        re.compile(r"\b(initial\s+deposit|deposit\s+amount|amount|deposit)\b", re.I),
+        "initial_deposit", "text", (145, 22),
+    ),
+    (
+        re.compile(r"\b(residential\s+address|permanent\s+address|mailing\s+address|address)\b", re.I),
+        "residential_address", "text", (230, 26),
+    ),
+    (re.compile(r"\b(city|town)\b", re.I), "city", "text", (130, 22)),
+    (re.compile(r"\b(branch\s+name|branch)\b", re.I), "branch", "text", (150, 22)),
+    (re.compile(r"\b(signature|sign\s+here)\b", re.I), "signature_image", "signature", (180, 42)),
 ]
+
+
+def _configure_tesseract() -> bool:
+    """Find a local Tesseract install or the copy bundled in the Windows executable."""
+    bundled_root = Path(getattr(sys, "_MEIPASS", "")) / "tesseract"
+    bundled_exe = bundled_root / "tesseract.exe"
+    if bundled_exe.is_file():
+        os.environ["PATH"] = str(bundled_root) + os.pathsep + os.environ.get("PATH", "")
+        tessdata = bundled_root / "tessdata"
+        if tessdata.is_dir():
+            os.environ["TESSDATA_PREFIX"] = str(tessdata)
+        return True
+    installed = shutil.which("tesseract")
+    return bool(installed)
 
 
 def _pdf_rect_to_top_left(rect: tuple[float, float, float, float], page_height: float) -> list[float]:
@@ -53,41 +101,46 @@ def _line_words(words: list[tuple[Any, ...]]) -> dict[tuple[int, int], list[tupl
     return grouped
 
 
-def _label_proposals(page: fitz.Page, page_index: int, *, ocr_used: bool) -> list[dict[str, Any]]:
+def _label_proposals(page: fitz.Page, page_index: int, *, ocr_available: bool) -> tuple[list[dict[str, Any]], bool]:
     words = page.get_text("words")
-    if not words and shutil.which("tesseract"):
+    ocr_used = False
+    if not words and ocr_available:
         try:
-            text_page = page.get_textpage_ocr(language="eng", dpi=220, full=True)
+            text_page = page.get_textpage_ocr(language="eng", dpi=260, full=True)
             words = page.get_text("words", textpage=text_page)
             ocr_used = bool(words)
         except Exception:
             words = []
+
     candidates: list[dict[str, Any]] = []
     for line_words in _line_words(words).values():
         line_words.sort(key=lambda item: float(item[0]))
-        # Avoid matching terms buried in paragraphs, declarations or footers.
-        if len(line_words) > 8:
+        # Ignore long paragraphs and dense disclaimer lines.
+        if len(line_words) > 9:
             continue
         line_text = " ".join(str(item[4]) for item in line_words)
         for pattern, data_key, field_type, size in LABEL_RULES:
-            match = pattern.search(line_text)
-            if not match:
+            if not pattern.search(line_text):
                 continue
             left = min(float(item[0]) for item in line_words)
             top = min(float(item[1]) for item in line_words)
             right = max(float(item[2]) for item in line_words)
             bottom = max(float(item[3]) for item in line_words)
             field_width, field_height = size
-            if right + field_width + 6 < page.rect.width:
-                x0, y0 = right + 6, max(0.0, top - 1)
-                x1, y1 = min(page.rect.width - 6, x0 + field_width), min(page.rect.height, bottom + 4)
-                if x1 - x0 < 50:
-                    x0, y0 = left, min(page.rect.height - field_height, bottom + 3)
-                    x1, y1 = min(page.rect.width - 6, x0 + field_width), min(page.rect.height, y0 + field_height)
+            line_center = (top + bottom) / 2.0
+            available_right = page.rect.width - right - 10.0
+            if available_right >= 55.0:
+                x0 = min(page.rect.width - 8.0, right + 8.0)
+                width = min(field_width, page.rect.width - 8.0 - x0)
+                y0 = max(0.0, line_center - field_height / 2.0)
+                x1 = x0 + width
+                y1 = min(page.rect.height, y0 + field_height)
             else:
-                x0, y0 = left, min(page.rect.height - field_height, bottom + 3)
-                x1, y1 = min(page.rect.width - 6, x0 + field_width), min(page.rect.height, y0 + field_height)
-            if x1 <= x0 or y1 <= y0:
+                x0 = max(8.0, left)
+                y0 = min(page.rect.height - field_height - 4.0, bottom + 4.0)
+                x1 = min(page.rect.width - 8.0, x0 + field_width)
+                y1 = min(page.rect.height - 4.0, y0 + field_height)
+            if x1 <= x0 or y1 <= y0 or x1 - x0 < 45 or y1 - y0 < 8:
                 continue
             candidates.append(
                 make_field(
@@ -96,29 +149,26 @@ def _label_proposals(page: fitz.Page, page_index: int, *, ocr_used: bool) -> lis
                     label=data_key.replace("_", " ").title(),
                     data_key=data_key,
                     field_type=field_type,
-                    confidence=0.58 if ocr_used else 0.72,
-                    source="local OCR" if ocr_used else "PDF text layer",
+                    confidence=0.62 if ocr_used else 0.76,
+                    source="Local Tesseract OCR" if ocr_used else "PDF text layer",
                 )
             )
             break
-    return candidates
+    return candidates, ocr_used
 
 
 def detect_fields(source_path: str | Path) -> tuple[list[dict[str, Any]], list[str]]:
-    """Propose boxes from AcroForms, acroforge geometry and local text/OCR.
-
-    Every proposal is only a suggestion. Low-confidence boxes are always editable.
-    """
+    """Propose editable overlay boxes using AcroForms, vector geometry, text and local OCR."""
     pdf_bytes = source_as_pdf_bytes(source_path)
     messages: list[str] = []
     candidates: list[dict[str, Any]] = []
+    ocr_available = _configure_tesseract()
+
     with fitz.open(stream=pdf_bytes, filetype="pdf") as document:
         try:
             import acroforge as af
         except ImportError:
-            messages.append(
-                "AcroForge is not installed; install the app requirements to enable AcroForm detection."
-            )
+            messages.append("AcroForge is not installed; existing AcroForm detection is unavailable.")
         else:
             try:
                 existing_specs = af.read_fields(pdf_bytes)
@@ -168,18 +218,42 @@ def detect_fields(source_path: str | Path) -> tuple[list[dict[str, Any]], list[s
                     ):
                         candidates.append(candidate)
 
+        pages_without_text = []
+        ocr_pages = 0
         for page_no, page in enumerate(document):
-            proposals = _label_proposals(page, page_no, ocr_used=False)
+            proposals, ocr_used = _label_proposals(
+                page, page_no, ocr_available=ocr_available
+            )
+            if ocr_used:
+                ocr_pages += 1
+            if not page.get_text("words") and not ocr_used:
+                pages_without_text.append(page_no + 1)
             for proposal in proposals:
-                if not any(old["page"] == page_no and _overlaps(old["rect"], proposal["rect"]) for old in candidates):
+                if not any(
+                    old["page"] == page_no and _overlaps(old["rect"], proposal["rect"])
+                    for old in candidates
+                ):
                     candidates.append(proposal)
-            if not page.get_text("words") and not shutil.which("tesseract"):
-                messages.append(
-                    f"Page {page_no + 1} appears image-only; Tesseract was not found. "
-                    "Manual field placement is available."
-                )
+
+    if pages_without_text and not ocr_available:
+        messages.append(
+            "Some pages are scanned images and no OCR engine was found. "
+            "The Windows download includes offline English OCR; restart with that build."
+        )
+    elif pages_without_text:
+        messages.append(
+            "Some scanned pages did not yield readable text. Improve scan quality or place boxes manually."
+        )
+    if ocr_pages:
+        messages.append(f"Local OCR read text on {ocr_pages} scanned page(s).")
     if not candidates:
-        messages.append("No fields were detected. Add boxes manually or install Tesseract for scanned forms.")
+        messages.append(
+            "No field labels were detected. Try a clearer scan, check that labels are readable, "
+            "or add boxes manually."
+        )
     else:
-        messages.append("Review every proposed field and confidence score. Auto-detection is not final placement.")
+        messages.append(
+            "Detection created suggestions only. Check every blue box against the printed form "
+            "before saving or generating a bank document."
+        )
     return candidates, messages

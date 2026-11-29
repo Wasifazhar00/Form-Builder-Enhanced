@@ -35,6 +35,19 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest pyinstaller
 
+      - name: Install offline OCR engine
+        shell: pwsh
+        run: |
+          choco install tesseract --no-progress -y
+          $TesseractDir = "C:\Program Files\Tesseract-OCR"
+          if (!(Test-Path "$TesseractDir\tesseract.exe")) {
+            throw "Tesseract installation was not found at $TesseractDir"
+          }
+          if (!(Test-Path "$TesseractDir\tessdata\eng.traineddata")) {
+            throw "English OCR language data is missing"
+          }
+          "TESSERACT_DIR=$TesseractDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Verify required runtime imports
         run: |
           python -c "import fitz, pandas, PySide6, acroforge; print('Runtime imports OK')"
@@ -53,6 +66,7 @@ jobs:
           --collect-all pymupdf
           --collect-all acroforge
           --add-data "samples;samples"
+          --add-data "$env:TESSERACT_DIR;tesseract"
           app.py
 
       - name: Verify executable exists

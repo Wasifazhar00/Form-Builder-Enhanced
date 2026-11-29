@@ -3,7 +3,12 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from formbuilder.data import load_master_data, record_from_row
+from formbuilder.data import (
+    create_starter_workbook,
+    demo_master_frame,
+    load_master_data,
+    record_from_row,
+)
 
 SAMPLES = Path(__file__).resolve().parents[1] / "samples"
 
@@ -13,6 +18,22 @@ def test_sample_master_workbook_loads_with_synthetic_rows() -> None:
     assert len(frame) == 2
     assert "customer_name" in frame.columns
     assert record_from_row(frame, 0)["customer_name"] == "Ayesha Sample"
+
+
+def test_demo_data_can_be_used_without_an_excel_file() -> None:
+    frame = demo_master_frame()
+    assert len(frame) >= 2
+    assert record_from_row(frame, 0)["customer_name"] == "Ayesha Demo"
+    assert "account_number" in frame.columns
+    assert "signature_image" in frame.columns
+
+
+def test_starter_workbook_can_be_created_and_loaded(tmp_path: Path) -> None:
+    target = create_starter_workbook(tmp_path / "starter.xlsx")
+    frame = load_master_data(target)
+    assert len(frame) == 2
+    assert "cnic" in frame.columns
+    assert record_from_row(frame, 1)["customer_name"] == "Bilal Demo"
 
 
 def test_duplicate_or_blank_headers_are_rejected(tmp_path: Path) -> None:
