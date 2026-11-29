@@ -872,7 +872,8 @@ class MainWindow(QMainWindow):
                 raise FileNotFoundError("Original source form was not linked.")
             source = Path(relink).resolve()
         actual_hash = sha256_bytes(source.read_bytes())
-        if template.get("source_sha256") != actual_hash:
+        expected_hash = template.get("source_sha256")
+        if expected_hash and expected_hash != actual_hash:
             answer = QMessageBox.warning(
                 self, "Source fingerprint mismatch",
                 "This source file differs from the one used when the template was saved. "
@@ -882,7 +883,7 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 raise ValueError("Template loading was cancelled because the source fingerprint differs.")
-            template["source_sha256"] = actual_hash
+        template["source_sha256"] = actual_hash
         template["source_path"] = str(source)
         template["fields"] = [normalize_field(field, i) for i, field in enumerate(template.get("fields", []))]
         return template

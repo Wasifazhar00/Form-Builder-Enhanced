@@ -4,6 +4,14 @@ A local-only Windows desktop tool for placing data fields over original bank PDF
 
 **The source document is never edited.** The app reads the source bytes, renders them for the editor, and writes a separate output PDF. It does not upload documents or customer data, call a cloud API, or include analytics/telemetry.
 
+## First run — no Excel file required
+
+The easiest way to understand the app is to click **Try sample** in the top toolbar. It loads a fictional two-page bank form, its ready-made field template, and two synthetic customer records. Then click **Generate PDF** to create and preview a completed example. You do not need to find or prepare an Excel file first.
+
+For your own form, click **Open my form**, then **Detect fields**. In the Windows download, English OCR is bundled and works offline on scanned/image-only forms. Review each suggested blue box because OCR and label placement can still be imperfect. Save the template after correcting the boxes.
+
+To create your own customer workbook, open **More → Create starter Excel file**. Replace the fictional rows on the Customers sheet with your data, keep the column names or update the field mappings, then use **More → Load my Excel / CSV**. The optional step-by-step tour is available from **Guided tour** in the toolbar or **Help** menu.
+
 ## Features
 
 - **Visual template editor:** open PDF or image forms, preview every page, add text/checkbox/signature boxes, then drag and resize each box on the page.
